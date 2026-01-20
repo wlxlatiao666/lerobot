@@ -66,6 +66,7 @@ class SmolVLMWithExpertModel(nn.Module):
         train_expert_only: bool = True,
         freeze_vision_encoder: bool = False,
         attention_mode: str = "self_attn",
+        attention_implementation: str = "eager",
         num_expert_layers: int = -1,
         num_vlm_layers: int = -1,
         self_attn_every_n_layers: int = -1,
@@ -80,6 +81,7 @@ class SmolVLMWithExpertModel(nn.Module):
                 device_map=device,
                 torch_dtype="bfloat16",
                 low_cpu_mem_usage=True,
+                attn_implementation=attention_implementation,
             )
             config = self.vlm.config
         else:

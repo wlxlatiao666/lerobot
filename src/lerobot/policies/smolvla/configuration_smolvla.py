@@ -91,6 +91,8 @@ class SmolVLAConfig(PreTrainedConfig):
 
     attention_mode: str = "cross_attn"
 
+    attention_implementation: str = "eager"  # Options: "eager", "flash_attention_2", "sdpa"
+
     prefix_length: int = -1
 
     pad_language_to: str = "longest"  # "max_length"
