@@ -52,6 +52,15 @@ import logging
 import subprocess
 import threading
 import time
+import numpy as np
+try:
+    import pynvml
+    pynvml.nvmlInit()
+    NVML_AVAILABLE = True
+except Exception:
+    NVML_AVAILABLE = False
+    print("[Warning] pynvml not available, GPU monitoring disabled.")
+
 from collections import defaultdict
 from collections.abc import Callable
 from contextlib import nullcontext
@@ -64,7 +73,6 @@ from typing import Any, TypedDict
 
 import einops
 import gymnasium as gym
-import numpy as np
 import torch
 from termcolor import colored
 from torch import Tensor, nn
@@ -98,25 +106,18 @@ gpu_monitor_stop = threading.Event()
 
 
 def gpu_monitor():
+    if not NVML_AVAILABLE:
+        return
+    handle_count = pynvml.nvmlDeviceGetCount()
+    handles = [pynvml.nvmlDeviceGetHandleByIndex(i) for i in range(handle_count)]
     while not gpu_monitor_stop.is_set():
-        try:
-            result = subprocess.run(
-                [
-                    "nvidia-smi",
-                    "--query-gpu=memory.used,memory.total,utilization.gpu",
-                    "--format=csv,noheader,nounits",
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                check=True,
-                text=True,
-            )
-            lines = result.stdout.strip().split("\n")
-            for line in lines:
-                mem_used, mem_total, util = [float(x) for x in line.split(",")]
-                gpu_monitor_data.append((mem_used, mem_total, util))
-        except Exception as e:
-            pass
+        for h in handles:
+            try:
+                meminfo = pynvml.nvmlDeviceGetMemoryInfo(h)
+                util = pynvml.nvmlDeviceGetUtilizationRates(h)
+                gpu_monitor_data.append((meminfo.used/1024/1024, meminfo.total/1024/1024, util.gpu))
+            except Exception:
+                continue
         time.sleep(1)
 
 
@@ -124,16 +125,12 @@ def print_gpu_monitor_stats():
     if not gpu_monitor_data:
         print("No GPU monitoring data collected.")
         return
-    import numpy as np
-
     arr = np.array(gpu_monitor_data)
-    avg_mem_used = np.mean(arr[:, 0])
-    avg_mem_total = np.mean(arr[:, 1])
-    avg_util = np.mean(arr[:, 2])
-    max_mem_used = np.max(arr[:, 0])
-    print(
-        f"\n[GPU Monitor] Average memory used: {avg_mem_used:.1f} MiB / {avg_mem_total:.1f} MiB"
-    )
+    avg_mem_used = np.mean(arr[:,0])
+    avg_mem_total = np.mean(arr[:,1])
+    avg_util = np.mean(arr[:,2])
+    max_mem_used = np.max(arr[:,0])
+    print(f"\n[GPU Monitor] Average memory used: {avg_mem_used:.1f} MiB / {avg_mem_total:.1f} MiB")
     print(f"[GPU Monitor] Max memory used: {max_mem_used:.1f} MiB")
     print(f"[GPU Monitor] Average GPU utilization: {avg_util:.1f}%\n")
 
@@ -852,7 +849,6 @@ def eval_policy_all(
 def main():
     init_logging()
     register_third_party_plugins()
-    # 启动GPU监控线程
     monitor_thread = threading.Thread(target=gpu_monitor, daemon=True)
     monitor_thread.start()
     try:
@@ -861,7 +857,6 @@ def main():
         gpu_monitor_stop.set()
         monitor_thread.join()
         print_gpu_monitor_stats()
-
 
 if __name__ == "__main__":
     main()
