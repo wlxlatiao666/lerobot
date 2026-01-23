@@ -231,7 +231,7 @@ class PolicyServerV2(services_pb2_grpc.AsyncInferenceServicer):
         return batch
 
     def _process_batch(self, batch: list[InferenceRequest]):
-        """处理批量请求（真正的批量推理）"""
+        """处理批量请求"""
         if not batch:
             return
 

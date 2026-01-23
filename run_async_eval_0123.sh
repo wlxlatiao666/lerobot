@@ -1,8 +1,7 @@
 #!/bin/bash
 # ==============================================================================
-# 异步推理评测脚本 V2
+# 异步推理评测脚本
 # 基于lerobot async-inference架构
-# 支持命令行参数配置
 # ==============================================================================
 
 # ==============================================================================
@@ -12,7 +11,7 @@ unset PIP_CONSTRAINT || true
 unset LD_LIBRARY_PATH || true
 
 # ==============================================================================
-# 2. 路径定义
+# 2. 环境变量
 # ==============================================================================
 cd "$(dirname "$0")/.."
 export WORKSPACE=$PWD
@@ -36,7 +35,7 @@ export MUJOCO_EGL_DEVICE_ID=0
 # ==============================================================================
 N_EPISODES=${N_EPISODES:-10}
 N_CLIENTS=${N_CLIENTS:-2}
-THRESHOLD=${THRESHOLD:-0.0}
+THRESHOLD=${THRESHOLD:-0.5}
 DEVICE=${DEVICE:-cuda}
 TASK=${TASK:-libero_goal}
 SERVER_HOST=${SERVER_HOST:-127.0.0.1}
@@ -87,7 +86,6 @@ echo "✅ 模型路径: $MODEL_PATH"
 cleanup() {
     echo ""
     echo "🛑 收到中断信号，正在清理..."
-    # Python 脚本会自行处理 PolicyServer 的关闭
     echo "✅ 清理完成"
     exit 0
 }
@@ -100,7 +98,6 @@ trap cleanup SIGINT SIGTERM
 # ==============================================================================
 echo "🤖 启动异步推理评测..."
 
-# 前台运行 Python 脚本
 python -m lerobot.async_inference.async_eval_v2 \
     --n_episodes=$N_EPISODES \
     --n_clients=$N_CLIENTS \
