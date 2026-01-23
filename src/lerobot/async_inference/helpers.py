@@ -91,6 +91,11 @@ def raw_observation_to_observation(
 ) -> Observation:
     observation = {}
 
+    # Check if observation is already preprocessed (has observation.state or observation.robot_state)
+    if "observation.state" in raw_observation or "observation.robot_state" in raw_observation:
+        # Already preprocessed, return as-is
+        return raw_observation
+
     observation = prepare_raw_observation(raw_observation, lerobot_features, policy_image_features)
     for k, v in observation.items():
         if isinstance(v, torch.Tensor):  # VLAs present natural-language instructions in observations
@@ -286,11 +291,26 @@ def observations_similar(
     An immediate next step is to use (fast) perceptual difference metrics comparing some camera views,
     to surpass this joint-space similarity check.
     """
+    obs1_data = obs1.get_observation()
+    obs2_data = obs2.get_observation()
+
+    # Handle preprocessed observations (already have observation.state)
+    if OBS_STATE in obs1_data and OBS_STATE in obs2_data:
+        obs1_state = obs1_data[OBS_STATE]
+        obs2_state = obs2_data[OBS_STATE]
+        # Ensure proper shape
+        if isinstance(obs1_state, torch.Tensor) and obs1_state.ndim == 1:
+            obs1_state = obs1_state.unsqueeze(0)
+        if isinstance(obs2_state, torch.Tensor) and obs2_state.ndim == 1:
+            obs2_state = obs2_state.unsqueeze(0)
+        return _compare_observation_states(obs1_state, obs2_state, atol=atol)
+
+    # Original logic for raw observations
     obs1_state = extract_state_from_raw_observation(
-        make_lerobot_observation(obs1.get_observation(), lerobot_features)
+        make_lerobot_observation(obs1_data, lerobot_features)
     )
     obs2_state = extract_state_from_raw_observation(
-        make_lerobot_observation(obs2.get_observation(), lerobot_features)
+        make_lerobot_observation(obs2_data, lerobot_features)
     )
 
     return _compare_observation_states(obs1_state, obs2_state, atol=atol)

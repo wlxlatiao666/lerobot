@@ -273,14 +273,16 @@ class PolicyServer(services_pb2_grpc.AsyncInferenceServicer):
             predicted_timesteps = self._predicted_timesteps
 
         if obs.get_timestep() in predicted_timesteps:
-            self.logger.debug(f"Skipping observation #{obs.get_timestep()} - Timestep predicted already!")
+            self.logger.info(f"⏭️ Skipping observation #{obs.get_timestep()} - Timestep predicted already!")
             return False
 
         elif observations_similar(obs, previous_obs, lerobot_features=self.lerobot_features):
-            self.logger.debug(
-                f"Skipping observation #{obs.get_timestep()} - Observation too similar to last obs predicted!"
+            self.logger.info(
+                f"⏭️ Skipping observation #{obs.get_timestep()} - Observation too similar to last obs predicted!"
             )
-            return False
+            # return False
+            return True
+        
 
         else:
             return True
