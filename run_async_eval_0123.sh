@@ -14,8 +14,7 @@ unset LD_LIBRARY_PATH || true
 # ==============================================================================
 # 2. 路径定义
 # ==============================================================================
-cd /inspire/hdd/global_user/wangkangyu-253108100066/MY_projects/ai_gcs/Final_homework
-
+cd "$(dirname "$0")/.."
 export WORKSPACE=$PWD
 export CODE_DIR="$WORKSPACE/lerobot"
 export LIBERO_SRC="$WORKSPACE/LIBERO"
@@ -53,6 +52,7 @@ mkdir -p "$LOG_DIR"
 export LOG_SESSION=$(date +%Y%m%d_%H%M%S)
 LOG_SESSION_DIR="$LOG_DIR/log_$LOG_SESSION"
 mkdir -p "$LOG_SESSION_DIR"
+export LOG_SESSION_DIR="$LOG_SESSION_DIR"
 
 echo "=========================================================="
 echo "🚀 异步推理评测脚本 V2 启动: $(date)"
@@ -87,13 +87,6 @@ echo "✅ 模型路径: $MODEL_PATH"
 cleanup() {
     echo ""
     echo "🛑 收到中断信号，正在清理..."
-
-    # 停止监控进程
-    if [ -n "$MONITOR_PID" ]; then
-        kill $MONITOR_PID 2>/dev/null
-        echo "✅ 监控进程已停止"
-    fi
-
     # Python 脚本会自行处理 PolicyServer 的关闭
     echo "✅ 清理完成"
     exit 0
@@ -107,7 +100,8 @@ trap cleanup SIGINT SIGTERM
 # ==============================================================================
 echo "🤖 启动异步推理评测..."
 
-python -m lerobot.async_inference.async_eval_v2.py \
+# 前台运行 Python 脚本
+python -m lerobot.async_inference.async_eval_v2 \
     --n_episodes=$N_EPISODES \
     --n_clients=$N_CLIENTS \
     --chunk_size_threshold=$THRESHOLD \
@@ -115,17 +109,10 @@ python -m lerobot.async_inference.async_eval_v2.py \
     --policy.device=$DEVICE \
     --env.task=$TASK \
     --server.host=$SERVER_HOST \
-    --server.port=$SERVER_PORT > /dev/null 2>&1 &
-
-tail -f "$LOG_SESSION_DIR/policy_server_v2.log"
+    --server.port=$SERVER_PORT
 # ==============================================================================
 # 8. 清理
 # ==============================================================================
-if [ -n "$MONITOR_PID" ]; then
-    kill $MONITOR_PID 2>/dev/null
-    echo "✅ 监控进程已停止"
-fi
-
 echo "=========================================================="
 echo "✅ 评测完成！"
 echo "📄 日志目录: $LOG_SESSION_DIR"

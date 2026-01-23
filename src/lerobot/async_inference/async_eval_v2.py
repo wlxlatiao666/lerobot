@@ -353,12 +353,12 @@ def run_async_eval_v2(
     render_fps = envs[0].unwrapped.metadata.get("render_fps", 30)
     print(f"视频帧率: {render_fps} fps")
 
-    # 创建输出目录
-    workspace = Path(__file__).parent
+    # 创建输出目录    
+    workspace = Path(os.getenv("WORKSPACE") or Path(__file__).parent)
     timestamp = time.strftime('%Y%m%d_%H%M%S')
     output_dir = workspace / "outputs" / "eval" / f"async_v2_{timestamp}"
     output_dir.mkdir(parents=True, exist_ok=True)
-
+    
     # 创建任务队列
     episode_queue = Queue()
     for i in range(n_episodes):
@@ -395,6 +395,8 @@ def run_async_eval_v2(
     print("client_0 已启动，策略已加载")
     print(f"\n启动其余 {n_clients - 1} 个客户端...")
 
+    # 与 lerobot_eval 对齐：从策略加载完成后开始计时
+    # 不包括服务器启动、环境创建、策略加载等准备时间
     start_time = time.time()
 
     # 启动其余客户端
@@ -471,19 +473,20 @@ def run_async_eval_v2(
     print(f"平均成功率: {avg_success_rate:.2%}")
     print(f"平均累计奖励: {avg_sum_reward:.2f}")
     print(f"平均最大奖励: {avg_max_reward:.2f}")
-    print(f"总耗时: {total_time:.2f}s")
-    print(f"平均每 Episode: {total_time / max(len(per_episode_info), 1):.2f}s")
+    print(f"总耗时 (eval_s): {total_time:.2f}s")
+    print(f"平均每 Episode (eval_ep_s): {total_time / max(len(per_episode_info), 1):.2f}s")
 
-    # 保存结果
+    # 保存结果（与 lerobot_eval 格式对齐）
     results_json = {
         "per_episode": per_episode_info,
         "aggregated": {
             "avg_sum_reward": float(avg_sum_reward),
             "avg_max_reward": float(avg_max_reward),
             "pc_success": float(avg_success_rate * 100),
-            "total_time_s": float(total_time),
+            "eval_s": float(total_time),  # 与 lerobot_eval 对齐
+            "eval_ep_s": float(total_time / max(len(per_episode_info), 1)),  # 与 lerobot_eval 对齐
             "n_clients": n_clients,
-            "n_episodes": n_episodes,
+            "n_episodes": len(per_episode_info),
         }
     }
 
@@ -561,17 +564,24 @@ def main():
     args = parse_args()
 
     # 设置环境变量
-    workspace = Path(__file__).parent
-    hf_home = workspace / "hf_cache" / "hub"
-
-    os.environ["HF_HOME"] = str(hf_home)
-    os.environ["HF_HUB_CACHE"] = str(hf_home)
-    os.environ["TRANSFORMERS_CACHE"] = str(hf_home)
-    os.environ["HF_HUB_OFFLINE"] = "1"
-    os.environ["TRANSFORMERS_OFFLINE"] = "1"
-    os.environ["MUJOCO_GL"] = "egl"
-    os.environ["PYOPENGL_PLATFORM"] = "egl"
-    os.environ["CUDA_VISIBLE_DEVICES"] = "0,1"
+    # 环境变量配置
+    current_dir = Path(__file__).parent
+    hf_home = os.getenv("HF_HOME") or str(current_dir / "hf_cache" / "hub")
+    
+    # 环境变量配置-default
+    env_defaults = {
+        "HF_HOME": hf_home,
+        "HF_HUB_CACHE": hf_home,
+        "TRANSFORMERS_CACHE": hf_home,
+        "HF_HUB_OFFLINE": "1",
+        "TRANSFORMERS_OFFLINE": "1",
+        "MUJOCO_GL": "egl",
+        "PYOPENGL_PLATFORM": "egl",
+        "CUDA_VISIBLE_DEVICES": "0"
+    }
+    os.environ.update({
+        k: os.getenv(k) or v for k, v in env_defaults.items()
+    })
 
     # 获取模型路径
     if args.policy_path:

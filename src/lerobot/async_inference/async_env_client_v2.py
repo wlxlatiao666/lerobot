@@ -42,9 +42,13 @@ def setup_client_logger(client_id: str) -> logging.Logger:
     if not logger.handlers:
         # 创建日志目录
         import os
-        log_session = os.environ.get("LOG_SESSION", time.strftime('%Y%m%d_%H%M%S'))
-        base_log_dir = Path(__file__).parent / "log"
-        log_dir = base_log_dir / f"log_{log_session}"
+        log_session_dir = os.environ.get("LOG_SESSION_DIR")
+        if log_session_dir:
+            log_dir = Path(log_session_dir)
+        else:
+            log_session = os.environ.get("LOG_SESSION", time.strftime('%Y%m%d_%H%M%S'))
+            base_log_dir = Path(__file__).parent / "log"
+            log_dir = base_log_dir / f"log_{log_session}"
         log_dir.mkdir(parents=True, exist_ok=True)
 
         log_file = log_dir / f"client_{client_id}.log"
@@ -136,6 +140,10 @@ class EnvClientV2:
         self.receiver_thread = None
         self.receiver_started = False
 
+        # 环境预处理器和后处理器（延迟初始化）
+        self.env_preprocessor = None
+        self.env_postprocessor = None
+
     def _get_metadata(self):
         """获取 gRPC metadata"""
         return [("client_id", self.client_id)]
@@ -177,6 +185,24 @@ class EnvClientV2:
         if not self.connect():
             return False
 
+        # 初始化环境预处理器和后处理器
+        from lerobot.envs.factory import make_env_pre_post_processors
+        from lerobot.envs.configs import LiberoEnv
+        from lerobot.configs.policies import PreTrainedConfig
+
+        # 创建环境配置
+        env_cfg = LiberoEnv(task=self.config.task)
+
+        # 创建一个简单的policy配置对象（只用于类型检查）
+        class SimpleConfig:
+            pass
+        policy_cfg = SimpleConfig()
+
+        self.env_preprocessor, self.env_postprocessor = make_env_pre_post_processors(
+            env_cfg=env_cfg, policy_cfg=policy_cfg
+        )
+        self.logger.info(f"环境预处理器和后处理器已初始化")
+
         self.running = True
         self.must_go.set()
 
@@ -217,7 +243,7 @@ class EnvClientV2:
 
         while not self._should_stop():
             try:
-                # 获取动作（带 client_id）
+                # 获取动作（带 client_id，设置超时避免阻塞）
                 actions_chunk = self.stub.GetActions(
                     services_pb2.Empty(),
                     metadata=self._get_metadata()
@@ -275,36 +301,46 @@ class EnvClientV2:
 
     def _aggregate_action_queues(self, incoming_actions: list[TimedAction], aggregate_fn):
         """聚合动作队列"""
-        future_action_queue = Queue()
-
         with self.action_queue_lock:
             internal_queue = list(self.action_queue.queue)
 
+        # 构建当前队列的字典（timestep -> action）
         current_action_queue = {
-            action.get_timestep(): action.get_action() for action in internal_queue
+            action.get_timestep(): action for action in internal_queue
         }
 
-        for new_action in incoming_actions:
-            with self.latest_action_lock:
-                latest_action = self.latest_action
+        with self.latest_action_lock:
+            latest_action = self.latest_action
 
-            if new_action.get_timestep() <= latest_action:
+        # 处理新收到的动作
+        for new_action in incoming_actions:
+            timestep = new_action.get_timestep()
+
+            # 跳过已执行的动作
+            if timestep <= latest_action:
                 continue
 
-            elif new_action.get_timestep() not in current_action_queue:
-                future_action_queue.put(new_action)
-
-            else:
-                future_action_queue.put(
-                    TimedAction(
-                        timestamp=new_action.get_timestamp(),
-                        timestep=new_action.get_timestep(),
-                        action=aggregate_fn(
-                            current_action_queue[new_action.get_timestep()],
-                            new_action.get_action(),
-                        ),
-                    )
+            # 如果动作已存在，进行聚合
+            if timestep in current_action_queue:
+                old_action = current_action_queue[timestep]
+                aggregated_action = TimedAction(
+                    timestamp=new_action.get_timestamp(),
+                    timestep=timestep,
+                    action=aggregate_fn(
+                        old_action.get_action(),
+                        new_action.get_action(),
+                    ),
                 )
+                current_action_queue[timestep] = aggregated_action
+            else:
+                # 新动作，直接添加
+                current_action_queue[timestep] = new_action
+
+        # 重建队列（按 timestep 排序）
+        future_action_queue = Queue()
+        for timestep in sorted(current_action_queue.keys()):
+            if timestep > latest_action:
+                future_action_queue.put(current_action_queue[timestep])
 
         with self.action_queue_lock:
             self.action_queue = future_action_queue
@@ -336,6 +372,7 @@ class EnvClientV2:
     def _ready_to_send_observation(self) -> bool:
         """检查是否需要发送新观测"""
         if self.observation_requested:
+            # 短超时让客户端更积极地发送观测，保持动作队列充足
             if time.time() - self.observation_request_time > 0.1:
                 self.logger.warning(f"观测请求超时，重置")
                 self.observation_requested = False
@@ -346,6 +383,11 @@ class EnvClientV2:
             queue_size = self.action_queue.qsize()
 
         threshold = self.config.chunk_size_threshold * self.config.actions_per_chunk
+
+        # 特殊处理：threshold=0时，总是准备好发送（队列为空时）
+        if threshold == 0:
+            return queue_size == 0
+
         return queue_size < threshold
 
     def get_action(self) -> torch.Tensor | None:
@@ -365,45 +407,16 @@ class EnvClientV2:
     def _preprocess_observation(self, observation: dict, timestep: int) -> TimedObservation:
         """预处理观测"""
         from lerobot.envs.utils import preprocess_observation, add_envs_task
-        from lerobot.processor.env_processor import LiberoProcessorStep
 
-        # 基础预处理
+        # 基础预处理（numpy -> tensor）
         processed_obs = preprocess_observation(observation)
-
-        # 翻转图像（LiberoProcessorStep）
-        for key in list(processed_obs.keys()):
-            if key.startswith("observation.images."):
-                img = processed_obs[key]
-                img = torch.flip(img, dims=[2, 3])
-                processed_obs[key] = img
-
-        # 提取 state
-        if "observation.robot_state" in processed_obs:
-            robot_state = processed_obs["observation.robot_state"]
-            state_components = []
-
-            try:
-                if "eef" in robot_state and "pos" in robot_state["eef"]:
-                    state_components.append(robot_state["eef"]["pos"].float())
-
-                if "eef" in robot_state and "quat" in robot_state["eef"]:
-                    processor = LiberoProcessorStep()
-                    eef_quat = robot_state["eef"]["quat"].float()
-                    eef_axisangle = processor._quat2axisangle(eef_quat)
-                    state_components.append(eef_axisangle)
-
-                if "gripper" in robot_state and "qpos" in robot_state["gripper"]:
-                    state_components.append(robot_state["gripper"]["qpos"].float())
-
-                if state_components:
-                    state = torch.cat(state_components, dim=-1)
-                    processed_obs["observation.state"] = state
-
-            except Exception as e:
-                self.logger.error(f"提取 state 失败: {e}")
 
         # 添加任务信息
         processed_obs = add_envs_task(self.env, processed_obs)
+
+        # 应用环境特定预处理（例如 LiberoProcessorStep）
+        if self.env_preprocessor is not None:
+            processed_obs = self.env_preprocessor(processed_obs)
 
         # 创建 TimedObservation
         with self.action_queue_lock:
@@ -520,6 +533,13 @@ class EnvClientV2:
                 time.sleep(0.01)
                 continue
 
+            # 应用环境特定后处理
+            if self.env_postprocessor is not None:
+                from lerobot.utils.constants import ACTION
+                action_transition = {ACTION: action_tensor.unsqueeze(0)}
+                action_transition = self.env_postprocessor(action_transition)
+                action_tensor = action_transition[ACTION].squeeze(0)
+
             # 执行动作
             action_numpy = action_tensor.unsqueeze(0).cpu().numpy()
             observation, reward, terminated, truncated, info = self.env.step(action_numpy)
@@ -574,13 +594,3 @@ class EnvClientV2:
 
         self.logger.info(f"Rollout 完成，步数: {step}")
         return result
-
-
-def main():
-    """示例用法"""
-    print("EnvClient V2 已准备就绪")
-    print("请使用 async_eval_v2.py 脚本进行评测")
-
-
-if __name__ == "__main__":
-    main()
