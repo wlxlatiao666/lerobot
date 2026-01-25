@@ -1,12 +1,7 @@
 #!/usr/bin/env python3
 """
-异步推理 EnvClient V2
-支持多客户端并行推理，与 PolicyServer V2 配合使用
-
-特点：
-1. 每个客户端有唯一 ID
-2. 独立维护动作队列
-3. 异步发送观测和接收动作
+Async Inference EnvClient V2
+Supports parallel inference with multiple clients, works with PolicyServer V2
 """
 
 import logging
@@ -35,12 +30,11 @@ from lerobot.transport.utils import send_bytes_in_chunks
 
 
 def setup_client_logger(client_id: str) -> logging.Logger:
-    """创建带有 [CLIENT-{id}] 前缀的日志器"""
+    """Create logger with [CLIENT-{id}] prefix"""
     logger = logging.getLogger(f"env_client_v2_{client_id}")
     logger.setLevel(logging.INFO)
 
     if not logger.handlers:
-        # 创建日志目录
         import os
         log_session_dir = os.environ.get("LOG_SESSION_DIR")
         if log_session_dir:
@@ -53,7 +47,7 @@ def setup_client_logger(client_id: str) -> logging.Logger:
 
         log_file = log_dir / f"client_{client_id}.log"
 
-        # 文件处理器
+        # File handler
         file_handler = logging.FileHandler(log_file)
         file_handler.setLevel(logging.INFO)
         file_formatter = logging.Formatter(
@@ -63,7 +57,7 @@ def setup_client_logger(client_id: str) -> logging.Logger:
         file_handler.setFormatter(file_formatter)
         logger.addHandler(file_handler)
 
-        # 终端处理器（根据环境变量控制是否显示）
+        # Stream handler (controlled by environment variable)
         show_logs = os.environ.get("DISABLE_CLIENT_LOGS", "false").lower() != "true"
         if show_logs:
             stream_handler = logging.StreamHandler()
@@ -82,11 +76,11 @@ def setup_client_logger(client_id: str) -> logging.Logger:
 
 @dataclass
 class EnvClientConfigV2:
-    """环境客户端配置 V2"""
+    """Environment Client Configuration V2"""
     server_address: str
     policy_type: str
     pretrained_name_or_path: str
-    client_id: str = ""  # 客户端唯一 ID，为空则自动生成
+    client_id: str = ""  # Unique client ID, auto-generated if empty
     device: str = "cuda"
     task: str = ""
     actions_per_chunk: int = 50
@@ -96,71 +90,64 @@ class EnvClientConfigV2:
 
 
 class EnvClientV2:
-    """
-    支持多客户端的 EnvClient
-
-    特点：
-    1. 每个客户端有唯一 ID
-    2. 通过 gRPC metadata 传递 client_id
-    3. 独立维护动作队列
-    """
+    """Multi-client supported EnvClient"""
 
     def __init__(self, config: EnvClientConfigV2, env: gym.vector.VectorEnv, shutdown_event: threading.Event = None):
         self.config = config
         self.env = env
-        self.shutdown_event = shutdown_event  # 外部停止信号
+        self.shutdown_event = shutdown_event  # External stop signal
 
-        # 生成或使用指定的 client_id
+        # Generate or use specified client_id
         self.client_id = config.client_id or f"client_{uuid.uuid4().hex[:8]}"
         self.logger = setup_client_logger(self.client_id)
 
-        # gRPC 连接
+        # gRPC connection
         self.channel = None
         self.stub = None
 
-        # 动作队列
+        # Action queue
         self.action_queue = Queue()
         self.action_queue_lock = threading.Lock()
         self.action_queue_size = []
 
-        # 聚合函数
+        # Aggregation function
         self.aggregate_fn = get_aggregate_function(config.aggregate_fn_name)
 
-        # 状态追踪
+        # State tracking
         self.running = False
         self.latest_action = -1
         self.latest_action_lock = threading.Lock()
         self.must_go = threading.Event()
         self.observation_requested = False
         self.observation_request_time = 0.0
-        self.episode_start_time = 0.0  # Episode 开始时间，用于过滤旧动作
+        self.episode_start_time = 0.0  # Episode start time for filtering old actions
 
-        # 性能追踪
+        # Performance tracking
         self.fps_tracker = FPSTracker(target_fps=1.0 / config.environment_dt)
 
-        # 线程管理
+        # Thread management
         self.receiver_thread = None
         self.receiver_started = False
 
-        # 环境预处理器和后处理器（延迟初始化）
+        # Env preprocessor and postprocessor (lazy initialization)
         self.env_preprocessor = None
         self.env_postprocessor = None
 
     def _get_metadata(self):
-        """获取 gRPC metadata"""
+        """Get gRPC metadata"""
         return [("client_id", self.client_id)]
 
     def connect(self) -> bool:
-        """连接到 PolicyServer"""
+        """Connect to PolicyServer"""
         try:
-            self.logger.info(f"连接到 PolicyServer: {self.config.server_address}")
+            self.logger.info(f"Connecting to PolicyServer: {self.config.server_address}")
             self.channel = grpc.insecure_channel(self.config.server_address)
             self.stub = services_pb2_grpc.AsyncInferenceStub(self.channel)
 
-            # 握手（带 client_id）
+            # Handshake (with client_id)
             self.stub.Ready(services_pb2.Empty(), metadata=self._get_metadata())
 
-            # 发送策略配置
+            # Send policy configuration
             lerobot_features = {}
             policy_config = RemotePolicyConfig(
                 policy_type=self.config.policy_type,
@@ -173,29 +160,29 @@ class EnvClientV2:
             policy_config_bytes = pickle.dumps(policy_config)
             policy_setup = services_pb2.PolicySetup(data=policy_config_bytes)
 
-            self.logger.info(f"初始化PolicyServer,发送策略配置...")
+            self.logger.info(f"Initializing PolicyServer, sending policy configuration...")
             self.stub.SendPolicyInstructions(policy_setup, metadata=self._get_metadata())
-            self.logger.info(f"PolicyServer 初始化成功")
+            self.logger.info(f"PolicyServer initialized successfully")
             return True
 
         except Exception as e:
-            self.logger.error(f"连接失败: {e}")
+            self.logger.error(f"Connection failed: {e}")
             return False
 
     def start(self) -> bool:
-        """启动客户端"""
+        """Start client"""
         if not self.connect():
             return False
 
-        # 初始化环境预处理器和后处理器
+        # Initialize env preprocessor and postprocessor
         from lerobot.envs.factory import make_env_pre_post_processors
         from lerobot.envs.configs import LiberoEnv
         from lerobot.configs.policies import PreTrainedConfig
 
-        # 创建环境配置
+        # Create env config
         env_cfg = LiberoEnv(task=self.config.task)
 
-        # 创建一个简单的policy配置对象（只用于类型检查）
+        # Create simple policy config object (only for type checking)
         class SimpleConfig:
             pass
         policy_cfg = SimpleConfig()
@@ -203,12 +190,12 @@ class EnvClientV2:
         self.env_preprocessor, self.env_postprocessor = make_env_pre_post_processors(
             env_cfg=env_cfg, policy_cfg=policy_cfg
         )
-        self.logger.info(f"环境预处理器和后处理器已初始化")
+        self.logger.info(f"Environment preprocessor and postprocessor initialized")
 
         self.running = True
         self.must_go.set()
 
-        # 启动动作接收线程
+        # Start action receiver thread
         if not self.receiver_started:
             self.receiver_thread = threading.Thread(
                 target=self.receive_actions, daemon=True
@@ -216,13 +203,13 @@ class EnvClientV2:
             self.receiver_thread.start()
             self.receiver_started = True
             time.sleep(0.5)
-            self.logger.info(f"动作接收线程已启动")
+            self.logger.info(f"Action receiver thread started")
 
-        self.logger.info(f"EnvClient 启动完成")
+        self.logger.info(f"EnvClient started successfully")
         return True
 
     def _should_stop(self) -> bool:
-        """检查是否应该停止"""
+        """Check if should stop"""
         if not self.running:
             return True
         if self.shutdown_event and self.shutdown_event.is_set():
@@ -230,22 +217,22 @@ class EnvClientV2:
         return False
 
     def stop(self):
-        """停止客户端"""
+        """Stop client"""
         self.running = False
         if self.channel:
             try:
                 self.channel.close()
             except:
                 pass
-        self.logger.info(f"客户端已停止")
+        self.logger.info(f"Client stopped")
 
     def receive_actions(self):
-        """接收动作（后台线程）"""
-        self.logger.info(f"动作接收线程开始运行")
+        """Receive actions (background thread)"""
+        self.logger.info(f"Action receiver thread started running")
 
         while not self._should_stop():
             try:
-                # 获取动作（带 client_id，设置超时避免阻塞）
+                # Get actions (with client_id, set timeout to avoid blocking)
                 actions_chunk = self.stub.GetActions(
                     services_pb2.Empty(),
                     metadata=self._get_metadata()
@@ -258,7 +245,7 @@ class EnvClientV2:
                 timed_actions = pickle.loads(actions_chunk.data)
 
                 if len(timed_actions) > 0:
-                    # 客户端过滤：丢弃 Episode 开始之前的动作
+                    # Client filter: discard actions before episode start
                     episode_start = self.episode_start_time
                     valid_actions = [
                         a for a in timed_actions
@@ -267,7 +254,7 @@ class EnvClientV2:
 
                     if len(valid_actions) < len(timed_actions):
                         self.logger.info(
-                            f"过滤旧动作: {len(timed_actions)} -> {len(valid_actions)} "
+                            f"Filtered old actions: {len(timed_actions)} -> {len(valid_actions)} "
                             f"(episode_start={episode_start:.2f})"
                         )
 
@@ -279,34 +266,34 @@ class EnvClientV2:
                     latency = (receive_time - valid_actions[0].get_timestamp()) * 1000
 
                     self.logger.info(
-                        f"收到动作 #{first_step}-{last_step} | "
-                        f"延迟: {latency:.2f}ms | 数量: {len(valid_actions)}"
+                        f"Received actions #{first_step}-{last_step} | "
+                        f"Latency: {latency:.2f}ms | Count: {len(valid_actions)}"
                     )
 
-                    # 聚合动作到队列
+                    # Aggregate actions to queue
                     before_size = self.action_queue.qsize()
                     self._aggregate_action_queues(valid_actions, self.aggregate_fn)
                     after_size = self.action_queue.qsize()
-                    self.logger.debug(f"队列: {before_size} -> {after_size}")
+                    self.logger.debug(f"Queue: {before_size} -> {after_size}")
 
                     self.must_go.set()
                     self.observation_requested = False
 
             except grpc.RpcError as e:
                 if self.running:
-                    self.logger.error(f"接收动作错误: {e}")
+                    self.logger.error(f"Error receiving actions: {e}")
                 time.sleep(0.01)
 
             except Exception as e:
-                self.logger.error(f"动作接收异常: {e}")
+                self.logger.error(f"Exception in action receiving: {e}")
                 time.sleep(0.01)
 
     def _aggregate_action_queues(self, incoming_actions: list[TimedAction], aggregate_fn):
-        """聚合动作队列"""
+        """Aggregate action queues"""
         with self.action_queue_lock:
             internal_queue = list(self.action_queue.queue)
 
-        # 构建当前队列的字典（timestep -> action）
+        # Build current queue dictionary (timestep -> action)
         current_action_queue = {
             action.get_timestep(): action for action in internal_queue
         }
@@ -314,15 +301,15 @@ class EnvClientV2:
         with self.latest_action_lock:
             latest_action = self.latest_action
 
-        # 处理新收到的动作
+        # Process newly received actions
         for new_action in incoming_actions:
             timestep = new_action.get_timestep()
 
-            # 跳过已执行的动作
+            # Skip executed actions
             if timestep <= latest_action:
                 continue
 
-            # 如果动作已存在，进行聚合
+            # Aggregate if action exists
             if timestep in current_action_queue:
                 old_action = current_action_queue[timestep]
                 aggregated_action = TimedAction(
@@ -335,10 +322,10 @@ class EnvClientV2:
                 )
                 current_action_queue[timestep] = aggregated_action
             else:
-                # 新动作，直接添加
+                # Add new action directly
                 current_action_queue[timestep] = new_action
 
-        # 重建队列（按 timestep 排序）
+        # Rebuild queue (sorted by timestep)
         future_action_queue = Queue()
         for timestep in sorted(current_action_queue.keys()):
             if timestep > latest_action:
@@ -348,7 +335,7 @@ class EnvClientV2:
             self.action_queue = future_action_queue
 
     def send_observation(self, obs: TimedObservation) -> bool:
-        """发送观测"""
+        """Send observation"""
         if not self.running:
             return False
 
@@ -364,19 +351,19 @@ class EnvClientV2:
                 observation_iterator,
                 metadata=self._get_metadata()
             )
-            self.logger.debug(f"发送观测 #{obs.get_timestep()}")
+            self.logger.debug(f"Sent observation #{obs.get_timestep()}")
             return True
 
         except grpc.RpcError as e:
-            self.logger.error(f"发送观测失败: {e}")
+            self.logger.error(f"Failed to send observation: {e}")
             return False
 
     def _ready_to_send_observation(self) -> bool:
-        """检查是否需要发送新观测"""
+        """Check if need to send new observation"""
         if self.observation_requested:
-            # 短超时让客户端更积极地发送观测，保持动作队列充足
+            # Short timeout to make client send observations more actively
             if time.time() - self.observation_request_time > 0.1:
-                self.logger.warning(f"观测请求超时，重置")
+                self.logger.warning(f"Observation request timeout, resetting")
                 self.observation_requested = False
             else:
                 return False
@@ -386,14 +373,14 @@ class EnvClientV2:
 
         threshold = self.config.chunk_size_threshold * self.config.actions_per_chunk
 
-        # 特殊处理：threshold=0时，总是准备好发送（队列为空时）
+        # Special case: always ready to send when threshold=0 (queue empty)
         if threshold == 0:
             return queue_size == 0
 
         return queue_size < threshold
 
     def get_action(self) -> torch.Tensor | None:
-        """从队列获取动作"""
+        """Get action from queue"""
         with self.action_queue_lock:
             if self.action_queue.empty():
                 return None
@@ -407,20 +394,20 @@ class EnvClientV2:
             return timed_action.get_action()
 
     def _preprocess_observation(self, observation: dict, timestep: int) -> TimedObservation:
-        """预处理观测"""
+        """Preprocess observation"""
         from lerobot.envs.utils import preprocess_observation, add_envs_task
 
-        # 基础预处理（numpy -> tensor）
+        # Basic preprocessing (numpy -> tensor)
         processed_obs = preprocess_observation(observation)
 
-        # 添加任务信息
+        # Add task information
         processed_obs = add_envs_task(self.env, processed_obs)
 
-        # 应用环境特定预处理（例如 LiberoProcessorStep）
+        # Apply env-specific preprocessing (e.g. LiberoProcessorStep)
         if self.env_preprocessor is not None:
             processed_obs = self.env_preprocessor(processed_obs)
 
-        # 创建 TimedObservation
+        # Create TimedObservation
         with self.action_queue_lock:
             queue_empty = self.action_queue.empty()
             must_go = queue_empty or (self.must_go.is_set() and queue_empty)
@@ -443,23 +430,23 @@ class EnvClientV2:
         return_observations: bool = False,
         collect_frames: bool = False
     ) -> dict:
-        """执行一次完整的 rollout"""
-        # Episode 隔离：记录开始时间，用于过滤旧动作
+        """Execute a complete rollout"""
+        # Episode isolation: record start time for filtering old actions
         self.episode_start_time = time.time()
-        self.logger.info(f"Episode 开始，episode_start_time={self.episode_start_time:.2f}")
+        self.logger.info(f"Episode started, episode_start_time={self.episode_start_time:.2f}")
 
-        # 通知服务器重置该客户端的 predicted_timesteps
-        # 这是必要的，因为每个 Episode 的 timestep 都从 0 开始
+        # Notify server to reset predicted_timesteps for this client
+        # Necessary because timestep starts from 0 for each episode
         try:
             self.stub.Ready(services_pb2.Empty(), metadata=self._get_metadata())
-            self.logger.info(f"服务器端 predicted_timesteps 已重置")
+            self.logger.info(f"Server-side predicted_timesteps reset")
         except Exception as e:
-            self.logger.warning(f"重置服务器状态失败: {e}")
+            self.logger.warning(f"Failed to reset server state: {e}")
 
-        # 等待一小段时间让旧的 GetActions 调用超时
+        # Wait briefly for old GetActions calls to timeout
         time.sleep(0.5)
 
-        # 重置客户端状态
+        # Reset client state
         with self.latest_action_lock:
             self.latest_action = -1
         with self.action_queue_lock:
@@ -467,9 +454,9 @@ class EnvClientV2:
         self.must_go.set()
         self.observation_requested = False
 
-        self.logger.info(f"Episode 状态已重置")
+        self.logger.info(f"Episode state reset")
 
-        # 数据收集
+        # Data collection
         all_observations = []
         all_actions = []
         all_rewards = []
@@ -477,29 +464,29 @@ class EnvClientV2:
         all_dones = []
         all_frames = []
 
-        # 重置环境
+        # Reset environment
         observation, info = self.env.reset(seed=seeds)
         done = np.array([False] * self.env.num_envs)
         max_steps = self.env.call("_max_episode_steps")[0]
 
-        self.logger.info(f"开始 rollout，最大步数: {max_steps}")
+        self.logger.info(f"Starting rollout, max steps: {max_steps}")
 
         if collect_frames:
             all_frames.append(self.env.call("render")[0])
 
-        # 发送初始观测
+        # Send initial observation
         initial_obs = self._preprocess_observation(observation, timestep=0)
         self.send_observation(initial_obs)
-        self.logger.info(f"已发送初始观测")
+        self.logger.info(f"Initial observation sent")
 
-        # 等待第一批动作
+        # Wait for first batch of actions
         wait_count = 0
         while self.action_queue.qsize() == 0 and wait_count < 100 and not self._should_stop():
             time.sleep(0.1)
             wait_count += 1
 
         if self._should_stop():
-            self.logger.info(f"收到停止信号，退出 rollout")
+            self.logger.info(f"Stop signal received, exiting rollout")
             return {
                 "action": torch.empty(0),
                 "reward": torch.empty(0),
@@ -508,7 +495,7 @@ class EnvClientV2:
             }
 
         if self.action_queue.qsize() == 0:
-            self.logger.error(f"等待超时：未收到动作")
+            self.logger.error(f"Wait timeout: no actions received")
             return {
                 "action": torch.empty(0),
                 "reward": torch.empty(0),
@@ -516,13 +503,13 @@ class EnvClientV2:
                 "done": torch.empty(0),
             }
 
-        self.logger.info(f"收到初始动作，队列大小: {self.action_queue.qsize()}")
+        self.logger.info(f"Initial actions received, queue size: {self.action_queue.qsize()}")
 
         step = 0
         while not np.all(done) and step < max_steps and not self._should_stop():
             control_loop_start = time.perf_counter()
 
-            # 获取动作
+            # Get action
             action_tensor = self.get_action()
 
             if action_tensor is None:
@@ -531,22 +518,22 @@ class EnvClientV2:
                     self.send_observation(timed_obs)
                     self.observation_requested = True
                     self.observation_request_time = time.time()
-                self.logger.warning(f"步骤 {step}: 队列空，等待...")
+                self.logger.warning(f"Step {step}: queue empty, waiting...")
                 time.sleep(0.01)
                 continue
 
-            # 应用环境特定后处理
+            # Apply env-specific postprocessing
             if self.env_postprocessor is not None:
                 from lerobot.utils.constants import ACTION
                 action_transition = {ACTION: action_tensor.unsqueeze(0)}
                 action_transition = self.env_postprocessor(action_transition)
                 action_tensor = action_transition[ACTION].squeeze(0)
 
-            # 执行动作
+            # Execute action
             action_numpy = action_tensor.unsqueeze(0).cpu().numpy()
             observation, reward, terminated, truncated, info = self.env.step(action_numpy)
 
-            # 收集数据
+            # Collect data
             if return_observations:
                 all_observations.append(observation)
             if collect_frames:
@@ -566,21 +553,21 @@ class EnvClientV2:
 
             step += 1
 
-            # 检查是否需要发送新观测
+            # Check if need to send new observation
             if self._ready_to_send_observation():
                 timed_obs = self._preprocess_observation(observation, step)
-                self.logger.info(f"发送观测 #{step}, 队列={self.action_queue.qsize()}")
+                self.logger.info(f"Sending observation #{step}, queue={self.action_queue.qsize()}")
                 self.send_observation(timed_obs)
                 self.observation_requested = True
                 self.observation_request_time = time.time()
 
             self.fps_tracker.calculate_fps_metrics(time.time())
 
-            # 控制频率
+            # Control frequency
             elapsed = time.perf_counter() - control_loop_start
             time.sleep(max(0, self.config.environment_dt - elapsed))
 
-        # 返回结果
+        # Return results
         result = {
             "action": torch.stack(all_actions) if all_actions else torch.empty(0),
             "reward": torch.stack(all_rewards) if all_rewards else torch.empty(0),
@@ -594,5 +581,5 @@ class EnvClientV2:
         if collect_frames:
             result["frames"] = np.array(all_frames) if all_frames else np.empty(0)
 
-        self.logger.info(f"Rollout 完成，步数: {step}")
+        self.logger.info(f"Rollout completed, steps: {step}")
         return result

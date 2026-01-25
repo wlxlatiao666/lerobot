@@ -1,18 +1,12 @@
 #!/bin/bash
-# ==============================================================================
-# 异步推理评测脚本 V3 - 多任务版本
-# 基于lerobot async-inference架构
-# ==============================================================================
+# Async Inference Evaluation Script V3 - Multi-Task Version
+# Based on lerobot async-inference architecture
 
-# ==============================================================================
-# 1. 环境清理
-# ==============================================================================
+# 1. Environment cleanup
 unset PIP_CONSTRAINT || true
 unset LD_LIBRARY_PATH || true
 
-# ==============================================================================
-# 2. 环境变量
-# ==============================================================================
+# 2. Environment variables
 cd "$(dirname "$0")/.."
 export WORKSPACE=$PWD
 export CODE_DIR="$WORKSPACE/lerobot"
@@ -30,9 +24,7 @@ export PYOPENGL_PLATFORM=egl
 export CUDA_VISIBLE_DEVICES=0
 export MUJOCO_EGL_DEVICE_ID=0
 
-# ==============================================================================
-# 3. 默认参数
-# ==============================================================================
+# 3. Default parameters
 N_EPISODES=${N_EPISODES:-10}
 N_CLIENTS=${N_CLIENTS:-4}
 THRESHOLD=${THRESHOLD:-0.2}
@@ -41,62 +33,54 @@ TASK=${TASK:-libero_goal}
 SERVER_HOST=${SERVER_HOST:-127.0.0.1}
 SERVER_PORT=${SERVER_PORT:-8080}
 
-# ==============================================================================
-# 4. 日志功能配置
-# ==============================================================================
+# 4. Log configuration
 LOG_DIR="$WORKSPACE/log"
 mkdir -p "$LOG_DIR"
 
-# 创建统一的日志会话标识（时间戳）
+# Create unified log session ID (timestamp)
 export LOG_SESSION=$(date +%Y%m%d_%H%M%S)
 LOG_SESSION_DIR="$LOG_DIR/log_v3_$LOG_SESSION"
 mkdir -p "$LOG_SESSION_DIR"
 export LOG_SESSION_DIR="$LOG_SESSION_DIR"
 
 echo "=========================================================="
-echo "🚀 异步推理评测脚本 V3 启动: $(date)"
-echo "📄 日志目录: $LOG_SESSION_DIR"
+echo "🚀 Async Inference Evaluation Script V3 started: $(date)"
+echo "📄 Log directory: $LOG_SESSION_DIR"
 echo "=========================================================="
 echo ""
-echo "配置参数:"
-echo "  - 每个 Task 的 Episode 数量: $N_EPISODES"
-echo "  - 并行客户端数量: $N_CLIENTS"
-echo "  - 设备: $DEVICE"
-echo "  - 任务: $TASK"
-echo "  - 服务器地址: $SERVER_HOST:$SERVER_PORT"
+echo "Configuration parameters:"
+echo "  - Episodes per Task: $N_EPISODES"
+echo "  - Number of parallel clients: $N_CLIENTS"
+echo "  - Device: $DEVICE"
+echo "  - Task: $TASK"
+echo "  - Server address: $SERVER_HOST:$SERVER_PORT"
 echo ""
 echo "=========================================================="
 
-# ==============================================================================
-# 5. 定位模型
-# ==============================================================================
-echo "🔍 定位模型快照..."
+# 5. Locate model
+echo "🔍 Locating model snapshot..."
 SNAPSHOTS="$HF_HOME/models--HuggingFaceVLA--smolvla_libero/snapshots"
 MODEL_PATH=$(find "$SNAPSHOTS" -maxdepth 1 -mindepth 1 -type d | head -n 1)
 
 if [ -z "$MODEL_PATH" ]; then
-    echo "❌ 错误：找不到 smolvla_libero 模型文件！请运行 setup 脚本下载。"
+    echo "❌ Error: smolvla_libero model files not found! Please run setup script to download."
     exit 1
 fi
-echo "✅ 模型路径: $MODEL_PATH"
+echo "✅ Model path: $MODEL_PATH"
 
-# ==============================================================================
-# 6. 清理函数
-# ==============================================================================
+# 6. Cleanup function
 cleanup() {
     echo ""
-    echo "🛑 收到中断信号，正在清理..."
-    echo "✅ 清理完成"
+    echo "🛑 Interrupt signal received, cleaning up..."
+    echo "✅ Cleanup completed"
     exit 0
 }
 
-# 注册信号处理
+# Register signal handlers
 trap cleanup SIGINT SIGTERM
 
-# ==============================================================================
-# 7. 启动评测
-# ==============================================================================
-echo "🤖 启动异步推理评测 (多任务版本)..."
+# 7. Start evaluation
+echo "🤖 Starting async inference evaluation (multi-task version)..."
 
 python -m lerobot.async_inference.async_eval_v3 \
     --n_episodes=$N_EPISODES \
@@ -108,12 +92,10 @@ python -m lerobot.async_inference.async_eval_v3 \
     --server.host=$SERVER_HOST \
     --server.port=$SERVER_PORT
 
-# ==============================================================================
-# 8. 清理
-# ==============================================================================
+# 8. Completion message
 echo "=========================================================="
-echo "✅ 评测完成！"
-echo "📄 日志目录: $LOG_SESSION_DIR"
+echo "✅ Evaluation completed!"
+echo "📄 Log directory: $LOG_SESSION_DIR"
 echo "   - PolicyServer: $LOG_SESSION_DIR/policy_server_v2_*.log"
 echo "   - Clients: $LOG_SESSION_DIR/client_*.log"
 echo "=========================================================="
