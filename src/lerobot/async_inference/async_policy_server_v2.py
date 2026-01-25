@@ -71,15 +71,17 @@ def setup_server_logger(name: str = "SERVER") -> logging.Logger:
         file_handler.setFormatter(file_formatter)
         logger.addHandler(file_handler)
 
-        # 终端处理器（保留，方便实时查看）
-        stream_handler = logging.StreamHandler()
-        stream_handler.setLevel(logging.INFO)
-        stream_formatter = logging.Formatter(
-            f'%(asctime)s [SERVER] %(message)s',
-            datefmt='%H:%M:%S'
-        )
-        stream_handler.setFormatter(stream_formatter)
-        logger.addHandler(stream_handler)
+        # 终端处理器（根据环境变量控制是否显示）
+        show_logs = os.environ.get("DISABLE_SERVER_LOGS", "false").lower() != "true"
+        if show_logs:
+            stream_handler = logging.StreamHandler()
+            stream_handler.setLevel(logging.INFO)
+            stream_formatter = logging.Formatter(
+                f'%(asctime)s [SERVER] %(message)s',
+                datefmt='%H:%M:%S'
+            )
+            stream_handler.setFormatter(stream_formatter)
+            logger.addHandler(stream_handler)
 
         logger.propagate = False
 
@@ -231,7 +233,7 @@ class PolicyServerV2(services_pb2_grpc.AsyncInferenceServicer):
         return batch
 
     def _process_batch(self, batch: list[InferenceRequest]):
-        """处理批量请求"""
+        """处理批量请求（真正的批量推理）"""
         if not batch:
             return
 
