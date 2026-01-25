@@ -1,5 +1,5 @@
 #!/bin/bash
-# Async Inference Evaluation Script V2 - Demo Version
+# Async Inference Evaluation Script V3 - Multi-Task Version
 # Based on lerobot async-inference architecture
 
 # 1. Environment cleanup
@@ -57,7 +57,23 @@ echo "  - Server address: $SERVER_HOST:$SERVER_PORT"
 echo ""
 echo "=========================================================="
 
-# 5. Locate model
+# 5. Auto-replace env_wrapper.py for libero tasks
+if [[ "$TASK" == *"libero"* ]]; then
+    SOURCE_FILE="$CODE_DIR/src/lerobot/async_inference/env_wrapper.py"
+    TARGET_FILE="$LIBERO_SRC/libero/libero/envs/env_wrapper.py"
+    
+    if [ -f "$SOURCE_FILE" ] && [ -f "$TARGET_FILE" ]; then
+        echo "🔄 Replacing env_wrapper.py for libero task..."
+        cp "$SOURCE_FILE" "$TARGET_FILE"
+        echo "✅ Replaced: $TARGET_FILE"
+    elif [ ! -f "$SOURCE_FILE" ]; then
+        echo "⚠️  Warning: Source file not found: $SOURCE_FILE"
+    elif [ ! -f "$TARGET_FILE" ]; then
+        echo "⚠️  Warning: Target file not found: $TARGET_FILE"
+    fi
+fi
+
+# 6. Locate model
 echo "🔍 Locating model snapshot..."
 SNAPSHOTS="$HF_HOME/models--HuggingFaceVLA--smolvla_libero/snapshots"
 MODEL_PATH=$(find "$SNAPSHOTS" -maxdepth 1 -mindepth 1 -type d | head -n 1)
@@ -68,7 +84,7 @@ if [ -z "$MODEL_PATH" ]; then
 fi
 echo "✅ Model path: $MODEL_PATH"
 
-# 6. Cleanup function
+# 7. Cleanup function
 cleanup() {
     echo ""
     echo "🛑 Interrupt signal received, cleaning up..."
@@ -79,10 +95,10 @@ cleanup() {
 # Register signal handlers
 trap cleanup SIGINT SIGTERM
 
-# 7. Start evaluation
+# 8. Start evaluation
 echo "🤖 Starting async inference evaluation (multi-task version)..."
 
-python -m lerobot.async_inference.async_eval_v2 \
+python -m lerobot.async_inference.async_eval_v3 \
     --n_episodes=$N_EPISODES \
     --n_clients=$N_CLIENTS \
     --chunk_size_threshold=$THRESHOLD \
@@ -92,7 +108,7 @@ python -m lerobot.async_inference.async_eval_v2 \
     --server.host=$SERVER_HOST \
     --server.port=$SERVER_PORT
 
-# 8. Completion message
+# 9. Completion message
 echo "=========================================================="
 echo "✅ Evaluation completed!"
 echo "📄 Log directory: $LOG_SESSION_DIR"
