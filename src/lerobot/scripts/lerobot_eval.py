@@ -61,6 +61,13 @@ except Exception:
     NVML_AVAILABLE = False
     print("[Warning] pynvml not available, GPU monitoring disabled.")
 
+try:
+    import matplotlib.pyplot as plt
+    MATPLOTLIB_AVAILABLE = True
+except Exception:
+    MATPLOTLIB_AVAILABLE = False
+    print("[Warning] matplotlib not available, GPU monitoring plots disabled.")
+
 from collections import defaultdict
 from collections.abc import Callable
 from contextlib import nullcontext
@@ -126,6 +133,10 @@ def print_gpu_monitor_stats():
         print("No GPU monitoring data collected.")
         return
     arr = np.array(gpu_monitor_data)
+    # 保存为npy和csv
+    np.save('gpu_monitor_data.npy', arr)
+    np.savetxt('gpu_monitor_data.csv', arr, delimiter=',', header='mem_used(MiB),mem_total(MiB),util(%)', comments='')
+    print("[GPU Monitor] Data saved as gpu_monitor_data.npy and gpu_monitor_data.csv")
     avg_mem_used = np.mean(arr[:,0])
     avg_mem_total = np.mean(arr[:,1])
     avg_util = np.mean(arr[:,2])
@@ -133,6 +144,26 @@ def print_gpu_monitor_stats():
     print(f"\n[GPU Monitor] Average memory used: {avg_mem_used:.1f} MiB / {avg_mem_total:.1f} MiB")
     print(f"[GPU Monitor] Max memory used: {max_mem_used:.1f} MiB")
     print(f"[GPU Monitor] Average GPU utilization: {avg_util:.1f}%\n")
+
+    if MATPLOTLIB_AVAILABLE:
+        time_axis = np.arange(len(gpu_monitor_data))  # seconds
+        fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(10, 8))
+        ax1.plot(time_axis, arr[:, 0], label='Memory Used (MiB)', color='blue')
+        ax1.set_ylabel('Memory (MiB)')
+        ax1.set_title('GPU Memory Usage Over Time')
+        ax1.grid(True)
+        ax1.legend()
+
+        ax2.plot(time_axis, arr[:, 2], label='GPU Utilization (%)', color='red')
+        ax2.set_xlabel('Time (seconds)')
+        ax2.set_ylabel('Utilization (%)')
+        ax2.set_title('GPU Utilization Over Time')
+        ax2.grid(True)
+        ax2.legend()
+
+        plt.tight_layout()
+        plt.savefig('gpu_monitor.png', dpi=150)
+        print("[GPU Monitor] Plot saved as gpu_monitor.png")
 
 
 def rollout(
